@@ -602,8 +602,11 @@ def download(work):
     if not code.startswith("2"):
         sys.exit("ERRO: não consegui baixar a página inicial (HTTP %s)" % code)
     html = open(os.path.join(raw, "index.html"), encoding="utf-8").read()
-    entry = re.search(r'src="/assets/(index-[^"]+\.js)"', html).group(1)
-    css = re.search(r'href="/assets/(index-[^"]+\.css)"', html).group(1)
+    me = re.search(r'src="/assets/(index-[^"]+\.js)"', html)
+    mc = re.search(r'href="/assets/(index-[^"]+\.css)"', html)
+    if not me or not mc:
+        sys.exit("ERRO: a página inicial do site original não tem mais o app esperado (site apagado ou substituído?)")
+    entry, css = me.group(1), mc.group(1)
 
     # JS: baixa recursivamente todos os módulos referenciados
     seen = set()
@@ -645,6 +648,8 @@ def download(work):
         elif os.path.exists(p):
             os.remove(p)
 
+    if not any(n in got for n in subjects):
+        sys.exit("ERRO: nenhum arquivo de conteúdo das disciplinas foi baixado (site apagado ou fora do ar?)")
     imgs = set()
     for p in glob.glob(os.path.join(raw, "content", "*.json")):
         imgs.update(re.findall(r'/manus-storage/[^"\\\s)]+', open(p, encoding="utf-8").read()))
@@ -853,22 +858,81 @@ def build_single(info, work, B):
 SITE_FILES_KEEP = {".git", "README.md", "CNAME", ".github", "tools"}
 
 
+def _has_ids(lst):
+    return bool(lst) and all(isinstance(x, dict) and "id" in x for x in lst)
+
+
+def merge_keep(old, new, today, counter, path=""):
+    """Mescla preservando o que o original removeu: itens com id que sumiram continuam,
+    chaves que sumiram continuam; o que existe nos dois fica com a versão nova."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = dict(new)
+        for k, v in old.items():
+            if k not in new:
+                out[k] = v
+                counter.append(f"{path}.{k}")
+            else:
+                out[k] = merge_keep(v, new[k], today, counter, f"{path}.{k}")
+        return out
+    if isinstance(old, list) and isinstance(new, list) and _has_ids(old) and (not new or _has_ids(new)):
+        new_ids = {x["id"] for x in new}
+        old_by_id = {x["id"]: x for x in old}
+        out = [merge_keep(old_by_id[x["id"]], x, today, counter, f"{path}[{x['id']}]") if x["id"] in old_by_id else x for x in new]
+        for x in old:
+            if x["id"] not in new_ids:
+                y = dict(x)
+                y.setdefault("_preservado", f"removido do site original; mantido aqui (detectado em {today})")
+                out.append(y)
+                counter.append(f"{path}[{x['id']}]")
+        return out
+    return new
+
+
 def build_site(info, B, site, base, stats_obj):
-    """Site em arquivos para hospedagem estática (GitHub Pages), com imagens originais como arquivos."""
+    """Site em arquivos para hospedagem estática (GitHub Pages), com imagens originais como arquivos.
+    Nunca apaga conteúdo: itens, arquivos de conteúdo e imagens removidos do original são mantidos."""
     raw = info["raw"]
+    today = time.strftime("%Y-%m-%d")
     os.makedirs(site, exist_ok=True)
+    # guarda o conteúdo publicado antes (é a "memória" do que já existiu)
+    old_content = {}
+    cdir = os.path.join(site, "content")
+    for f in glob.glob(os.path.join(cdir, "*.json")):
+        try:
+            old_content[os.path.basename(f)[:-5]] = json.load(open(f, encoding="utf-8"))
+        except Exception:
+            pass
+    keep_dirs = SITE_FILES_KEEP | {"content", "manus-storage"}
     for name in os.listdir(site):
-        if name in SITE_FILES_KEEP:
+        if name in keep_dirs:
             continue
         p = os.path.join(site, name)
         shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
     for d in ("content", "manus-storage"):
-        os.makedirs(os.path.join(site, d))
-    for n in info["content"]:
-        shutil.copy(os.path.join(raw, "content", n + ".json"), os.path.join(site, "content", n + ".json"))
+        os.makedirs(os.path.join(site, d), exist_ok=True)
+    preserved = {}
+    for n in sorted(set(info["content"]) | set(old_content)):
+        dest = os.path.join(cdir, n + ".json")
+        if n not in info["content"]:
+            preserved[n] = ["(arquivo inteiro removido do original)"]
+            continue  # arquivo sumiu do original: o antigo continua no site
+        src = os.path.join(raw, "content", n + ".json")
+        if n not in old_content:
+            shutil.copy(src, dest)
+            continue
+        new = json.load(open(src, encoding="utf-8"))
+        counter = []
+        merged = merge_keep(old_content[n], new, today, counter)
+        if counter:
+            preserved[n] = counter
+            json.dump(merged, open(dest, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+        else:
+            shutil.copy(src, dest)
+    # imagens: só adiciona/atualiza, nunca remove
     for f in glob.glob(os.path.join(raw, "manus-storage", "*")):
         if os.path.getsize(f):
             shutil.copy(f, os.path.join(site, "manus-storage", os.path.basename(f)))
+    info["_preserved"] = preserved
     open(os.path.join(site, "app.js"), "w", encoding="utf-8").write(B["app"])
     open(os.path.join(site, "style.css"), "w", encoding="utf-8").write(B["css"])
     fonts = re.search(r'<link href="(https://fonts\.googleapis\.com/css2[^"]+)" rel="stylesheet" />', B["index_html"])
@@ -1011,9 +1075,19 @@ def main():
         print("WARN=" + w)
     problems = []
     if a.site:
+        prev = None
         if os.path.exists(os.path.join(a.site, "stats.json")):
-            print("PREV_STATS=" + json.dumps(json.load(open(os.path.join(a.site, "stats.json"), encoding="utf-8")), ensure_ascii=False, sort_keys=True))
+            prev = json.load(open(os.path.join(a.site, "stats.json"), encoding="utf-8"))
+            print("PREV_STATS=" + json.dumps(prev, ensure_ascii=False, sort_keys=True))
+        gone = sorted(k for k in (prev or {}) if not k.startswith("_") and k not in info["subjects"])
+        if gone:
+            # o app novo não mostraria essas disciplinas: não publicar para não perder nada
+            print("PROBLEM=disciplinas sumiram do site original (" + ", ".join(gone) + "); a atualização foi bloqueada para não perdê-las")
+            print("STATUS=BLOCKED")
+            return
         build_site(info, B, a.site, a.base, st)
+        for n, items in sorted(info.get("_preserved", {}).items()):
+            print(f"PRESERVED={n}: {len(items)} item(ns) removido(s) do original mantido(s) — " + ", ".join(items[:8]) + (" …" if len(items) > 8 else ""))
         problems += ["site: " + x for x in test_site(a.site, a.base, info)]
         print("SITE=" + os.path.abspath(a.site))
     if a.single or not a.site:
