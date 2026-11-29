@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<title>Preparatório Medicina UFBA</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin /><link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Source+Sans+3:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<script>/* Versão site (GitHub Pages): rotas por # e caminhos relativos à pasta do site. */
+(function () {
+  function hashFull() {
+    var h = location.hash.replace(/^#/, "");
+    return h && h[0] === "/" ? h : "/";
+  }
+  window.__hashPath = function () {
+    var h = hashFull(), i = h.indexOf("?");
+    return (i < 0 ? h : h.slice(0, i)) || "/";
+  };
+  window.__hashSearch = function () {
+    var h = hashFull(), i = h.indexOf("?");
+    return i < 0 ? "" : h.slice(i);
+  };
+
+  // Links internos (ex.: href="/d/clinica") viram navegação por #
+  window.addEventListener("click", function (e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!a) return;
+    var href = a.getAttribute("href");
+    if (!href || href[0] !== "/" || href[1] === "/") return;
+    e.preventDefault();
+    if (a.target === "_blank") { window.open(location.href.split("#")[0] + "#" + href, "_blank"); return; }
+    history.pushState(null, "", "#" + href);
+    window.scrollTo(0, 0);
+  });
+
+  // /content/*.json e /manus-storage/* passam a ser relativos à pasta do site
+  var base = location.href.split("#")[0].split("?")[0].replace(/[^/]*$/, "");
+  function rel(p) { return base + p.replace(/^\//, ""); }
+  var prevFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    var url = typeof input === "string" ? input : (input && input.url) || String(input);
+    var m = /^(?:https?:\/\/[^/]+)?\/content\/([A-Za-z0-9_-]+\.json)(?:[?#].*)?$/.exec(url);
+    if (m && url.indexOf(base) !== 0) {
+      var p = prevFetch(rel("content/" + m[1]), init);
+      if (m[1] !== "assets-map.json") return p;
+      return p.then(function (r) {
+        if (!r.ok) return r;
+        return r.json().then(function (map) {
+          for (var k in map) if (typeof map[k] === "string" && map[k].indexOf("/manus-storage/") === 0) map[k] = rel(map[k]);
+          return new Response(JSON.stringify(map), { status: 200, headers: { "content-type": "application/json" } });
+        });
+      });
+    }
+    return prevFetch(input, init);
+  };
+})();
+</script>
+<script>/*
+ * Backend local do clone "Preparatório Medicina UFBA".
+ * Intercepta as chamadas /api/trpc/* e responde com dados salvos no
+ * localStorage deste navegador (progresso, favoritos, simulados etc.).
+ * Não envia nada para nenhum servidor.
+ */
+(function () {
+  var KEY = "medufba_clone_db_v1";
+  var empty = function () {
+    return {
+      seq: 1,
+      attempts: [],
+      discursive: [],
+      errorReviews: [],
+      favorites: [],
+      flashcards: {},
+      slides: {},
+      reading: {},
+      simulados: [],
+      recent: [],
+    };
+  };
+  function load() {
+    try {
+      var raw = localStorage.getItem(KEY);
+      if (!raw) return empty();
+      var d = JSON.parse(raw);
+      var base = empty();
+      for (var k in base) if (d[k] === undefined) d[k] = base[k];
+      return d;
+    } catch (e) {
+      return empty();
+    }
+  }
+  var db = load();
+  function save() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(db));
+    } catch (e) {
+      console.warn("[local-api] não foi possível salvar", e);
+    }
+  }
+  function now() {
+    return new Date().toISOString();
+  }
+  function nextId() {
+    var id = db.seq++;
+    return id;
+  }
+  function log(kind, discipline, refId, label) {
+    db.recent.unshift({ id: nextId(), kind: kind, discipline: discipline, refId: String(refId), label: label || null, createdAt: now() });
+    if (db.recent.length > 200) db.recent.length = 200;
+  }
+  function byDisc(list, d) {
+    return d ? list.filter(function (x) { return x.discipline === d; }) : list;
+  }
+  function latestByQuestion(list) {
+    var m = {};
+    list.forEach(function (x) {
+      var cur = m[x.questionId];
+      if (!cur || x.updatedAt > cur.updatedAt) m[x.questionId] = x;
+    });
+    return m;
+  }
+  function latestSubmitted(d) {
+    return latestByQuestion(byDisc(db.discursive, d).filter(function (x) { return x.status === "enviada"; }));
+  }
+  var DAY = 864e5;
+
+  var user = {
+    id: 1,
+    openId: "local-user",
+    name: "Estudante",
+    email: null,
+    loginMethod: "local",
+    role: "user",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    lastSignedIn: now(),
+  };
+
+  var H = {
+    "auth.me": function () { return user; },
+    "auth.logout": function () { return { success: true }; },
+
+    "me.summary": function () {
+      var discs = {};
+      db.attempts.forEach(function (a) {
+        var s = discs[a.discipline] || (discs[a.discipline] = { discipline: a.discipline, q: {}, correct: 0, total: 0 });
+        s.q[a.questionId] = 1; s.total++; if (a.correct) s.correct++;
+      });
+      var attempts = Object.keys(discs).map(function (k) {
+        var s = discs[k];
+        return { discipline: k, answered: Object.keys(s.q).length, correct: s.correct, total: s.total };
+      });
+      var dmap = {};
+      var latest = latestByQuestion(db.discursive);
+      var drafts = [];
+      Object.keys(latest).forEach(function (qid) {
+        var x = latest[qid];
+        var s = dmap[x.discipline] || (dmap[x.discipline] = { discipline: x.discipline, submitted: 0, drafts: 0, review: 0 });
+        if (x.status === "rascunho") { s.drafts++; drafts.push({ questionId: qid, discipline: x.discipline, updatedAt: x.updatedAt }); }
+      });
+      var subm = latestSubmitted();
+      Object.keys(subm).forEach(function (qid) {
+        var x = subm[qid];
+        var s = dmap[x.discipline] || (dmap[x.discipline] = { discipline: x.discipline, submitted: 0, drafts: 0, review: 0 });
+        s.submitted++; if (x.markedForReview) s.review++;
+      });
+      drafts.sort(function (a, b) { return a.updatedAt < b.updatedAt ? 1 : -1; });
+      var fmap = {};
+      var t = Date.now();
+      Object.keys(db.flashcards).forEach(function (id) {
+        var c = db.flashcards[id];
+        var s = fmap[c.discipline] || (fmap[c.discipline] = { discipline: c.discipline, due: 0, seen: 0 });
+        s.seen++; if (new Date(c.dueAt).getTime() <= t) s.due++;
+      });
+      var smap = {};
+      Object.keys(db.slides).forEach(function (id) {
+        var st = db.slides[id].status || "pendente";
+        smap[st] = (smap[st] || 0) + 1;
+      });
+      return {
+        attempts: attempts,
+        discursive: Object.keys(dmap).map(function (k) { return dmap[k]; }),
+        flashcards: Object.keys(fmap).map(function (k) { return fmap[k]; }),
+        slides: Object.keys(smap).map(function (k) { return { status: k, n: smap[k] }; }),
+        recent: db.recent.slice(0, 50),
+        drafts: drafts,
+      };
+    },
+
+    "me.questionStates": function (i) {
+      var d = i && i.discipline;
+      var objective = {};
+      byDisc(db.attempts, d).forEach(function (a) {
+        var s = objective[a.questionId] || (objective[a.questionId] = { attempts: 0, wrongCount: 0, correctCount: 0, lastCorrect: false, lastAnswer: null, lastAt: null, firstCorrect: a.correct });
+        s.attempts++;
+        if (a.correct) s.correctCount++; else s.wrongCount++;
+        if (!s.lastAt || a.createdAt >= s.lastAt) { s.lastAt = a.createdAt; s.lastCorrect = !!a.correct; s.lastAnswer = a.answer; }
+      });
+      var discursive = {};
+      var latest = latestByQuestion(byDisc(db.discursive, d));
+      var subm = latestSubmitted(d);
+      Object.keys(latest).forEach(function (qid) {
+        var x = subm[qid] || latest[qid];
+        discursive[qid] = {
+          status: x.status, version: x.version, criteriaMet: x.criteriaMet, criteriaTotal: x.criteriaTotal,
+          markedForReview: !!x.markedForReview, difficulty: x.difficulty || null, updatedAt: x.updatedAt,
+        };
+      });
+      return { objective: objective, discursive: discursive };
+    },
+
+    "me.recordAttempt": function (i) {
+      var a = { id: nextId(), questionId: i.questionId, discipline: i.discipline, answer: i.answer, correct: !!i.correct, simuladoId: i.simuladoId || null, label: i.label || null, createdAt: now() };
+      db.attempts.push(a);
+      if (!i.simuladoId) log("questao", i.discipline, i.questionId, i.label);
+      save();
+      return { id: a.id, correct: a.correct };
+    },
+
+    "me.collectiveStats": function () { return {}; },
+    "me.collectiveHardest": function () { return []; },
+
+    "me.discursiveHistory": function (i) {
+      return db.discursive
+        .filter(function (x) { return x.questionId === i.questionId; })
+        .slice()
+        .sort(function (a, b) { return a.updatedAt < b.updatedAt ? 1 : -1; });
+    },
+    "me.saveDraft": function (i) {
+      var d = db.discursive.find(function (x) { return x.questionId === i.questionId && x.status === "rascunho"; });
+      if (d) { d.text = i.text; d.updatedAt = now(); }
+      else {
+        d = { id: nextId(), questionId: i.questionId, discipline: i.discipline, text: i.text, status: "rascunho", version: 0, checklist: [], notes: "", difficulty: "", markedForReview: false, criteriaMet: null, criteriaTotal: null, simuladoId: null, createdAt: now(), updatedAt: now() };
+        db.discursive.push(d);
+      }
+      save();
+      return { id: d.id };
+    },
+    "me.submitDiscursive": function (i) {
+      var version = db.discursive.filter(function (x) { return x.questionId === i.questionId && x.status === "enviada"; }).length + 1;
+      var d = db.discursive.find(function (x) { return x.questionId === i.questionId && x.status === "rascunho"; });
+      if (!d) {
+        d = { id: nextId(), questionId: i.questionId, discipline: i.discipline, checklist: [], notes: "", difficulty: "", markedForReview: false, criteriaMet: null, criteriaTotal: null, createdAt: now() };
+        db.discursive.push(d);
+      }
+      d.text = i.text; d.status = "enviada"; d.version = version; d.label = i.label || null; d.simuladoId = i.simuladoId || null; d.updatedAt = now();
+      if (!i.simuladoId) log("discursiva", i.discipline, i.questionId, i.label);
+      save();
+      return { id: d.id, version: version };
+    },
+    "me.selfAssess": function (i) {
+      var d = db.discursive.find(function (x) { return x.id === i.id; });
+      if (!d) throw new Error("Resposta não encontrada");
+      d.checklist = i.checklist || [];
+      d.notes = i.notes || "";
+      d.difficulty = i.difficulty || "";
+      d.markedForReview = !!i.markedForReview;
+      d.criteriaMet = d.checklist.filter(Boolean).length;
+      d.criteriaTotal = d.checklist.length;
+      d.updatedAt = now();
+      save();
+      return { id: d.id, criteriaMet: d.criteriaMet, criteriaTotal: d.criteriaTotal };
+    },
+    "me.missedCriteria": function (i) {
+      var subm = latestSubmitted(i && i.discipline);
+      return Object.keys(subm)
+        .map(function (k) { return subm[k]; })
+        .filter(function (x) { return x.checklist && x.checklist.length && x.checklist.some(function (c) { return !c; }); })
+        .map(function (x) { return { questionId: x.questionId, discipline: x.discipline, checklist: x.checklist, criteriaMet: x.criteriaMet, criteriaTotal: x.criteriaTotal, updatedAt: x.updatedAt }; });
+    },
+
+    "me.errorReviews": function () { return db.errorReviews; },
+    "me.updateErrorReview": function (i) {
+      var r = db.errorReviews.find(function (x) { return x.questionId === i.questionId; });
+      if (!r) { r = { id: nextId(), questionId: i.questionId, discipline: i.discipline, note: "", reviewed: false }; db.errorReviews.push(r); }
+      if (i.note !== undefined) r.note = i.note;
+      if (i.reviewed !== undefined) r.reviewed = !!i.reviewed;
+      r.updatedAt = now();
+      save();
+      return r;
+    },
+
+    "me.favorites": function (i) { return byDisc(db.favorites, i && i.discipline); },
+    "me.toggleFavorite": function (i) {
+      var idx = db.favorites.findIndex(function (x) { return x.itemType === i.itemType && x.itemId === i.itemId; });
+      var fav;
+      if (idx >= 0) { db.favorites.splice(idx, 1); fav = false; }
+      else { db.favorites.push({ id: nextId(), itemType: i.itemType, itemId: i.itemId, discipline: i.discipline, createdAt: now() }); fav = true; }
+      save();
+      return { favorited: fav };
+    },
+
+    "me.flashcardStates": function (i) {
+      var d = i && i.discipline;
+      return Object.keys(db.flashcards).map(function (k) { return db.flashcards[k]; }).filter(function (c) { return !d || c.discipline === d; });
+    },
+    "me.rateFlashcard": function (i) {
+      var c = db.flashcards[i.cardId] || { cardId: i.cardId, discipline: i.discipline, reps: 0, interval: 0 };
+      var iv = c.interval || 0;
+      if (i.rating === "dificil") iv = 0;
+      else if (i.rating === "intermediario") iv = Math.max(1, Math.round(iv * 1.5) || 1);
+      else iv = Math.max(3, Math.round(iv * 2.5) || 3);
+      c.interval = iv; c.reps = (c.reps || 0) + 1; c.lastRating = i.rating; c.discipline = i.discipline;
+      c.lastReviewedAt = now();
+      c.dueAt = new Date(Date.now() + (iv === 0 ? 10 * 6e4 : iv * DAY)).toISOString();
+      db.flashcards[i.cardId] = c;
+      save();
+      return c;
+    },
+
+    "me.slideStates": function () { return Object.keys(db.slides).map(function (k) { return db.slides[k]; }); },
+    "me.setSlide": function (i) {
+      var s = db.slides[i.slideId] || { slideId: i.slideId, status: "pendente" };
+      if (i.status) s.status = i.status;
+      if (i.answer !== undefined) s.answer = i.answer;
+      if (i.label) s.label = i.label;
+      s.updatedAt = now();
+      db.slides[i.slideId] = s;
+      if (i.answer !== undefined) log("lamina", "patologia", i.slideId, i.label || s.label);
+      save();
+      return s;
+    },
+
+    "me.readingStates": function (i) {
+      var d = i && i.discipline;
+      return Object.keys(db.reading).map(function (k) { return db.reading[k]; }).filter(function (r) { return !d || r.discipline === d; });
+    },
+    "me.setReading": function (i) {
+      if (!i.status || i.status === "nenhum") delete db.reading[i.chapterId];
+      else db.reading[i.chapterId] = { chapterId: i.chapterId, discipline: i.discipline, status: i.status, updatedAt: now() };
+      save();
+      return { ok: true };
+    },
+
+    "me.createSimulado": function (i) {
+      var s = {
+        id: nextId(), discipline: i.discipline, title: i.title, mode: i.mode, questionIds: i.questionIds || [],
+        timeMinutes: i.timeMinutes ? Number(i.timeMinutes) : null, startedAt: now(), finishedAt: null, answers: {}, result: null,
+      };
+      db.simulados.push(s);
+      save();
+      return { id: s.id };
+    },
+    "me.simulados": function (i) {
+      return byDisc(db.simulados, i && i.discipline).slice().sort(function (a, b) { return a.startedAt < b.startedAt ? 1 : -1; });
+    },
+    "me.simulado": function (i) {
+      return db.simulados.find(function (x) { return x.id === Number(i.id); }) || null;
+    },
+    "me.saveSimuladoAnswer": function (i) {
+      var s = db.simulados.find(function (x) { return x.id === Number(i.id); });
+      if (!s) throw new Error("Simulado não encontrado");
+      s.answers[i.questionId] = i.answer;
+      save();
+      return { ok: true };
+    },
+    "me.finishSimulado": function (i) {
+      var s = db.simulados.find(function (x) { return x.id === Number(i.id); });
+      if (!s) throw new Error("Simulado não encontrado");
+      s.finishedAt = now();
+      s.result = i.result || null;
+      log("simulado", s.discipline, s.id, s.title);
+      save();
+      return s;
+    },
+  };
+
+  // --- tRPC (httpBatchLink + superjson) ---
+  function unwrap(v) {
+    if (v && typeof v === "object" && "json" in v) return v.json;
+    return v;
+  }
+  function handle(paths, inputs) {
+    return paths.map(function (p, idx) {
+      var fn = H[p];
+      try {
+        if (!fn) throw new Error("Procedimento não disponível no clone: " + p);
+        var out = fn(unwrap(inputs ? inputs[idx] : undefined));
+        if (out === undefined) return { result: { data: { json: null, meta: { values: ["undefined"] } } } };
+        return { result: { data: { json: JSON.parse(JSON.stringify(out)) } } };
+      } catch (e) {
+        console.warn("[local-api]", p, e);
+        return { error: { json: { message: String(e && e.message || e), code: -32603, data: { code: "INTERNAL_SERVER_ERROR", httpStatus: 500, path: p } } } };
+      }
+    });
+  }
+
+  var realFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    var url = typeof input === "string" ? input : (input && input.url) || String(input);
+    var u;
+    try { u = new URL(url, location.href); } catch (e) { return realFetch(input, init); }
+    var _ti = u.pathname.indexOf("/api/trpc/");
+    if (_ti < 0) return realFetch(input, init);
+    var paths = decodeURIComponent(u.pathname.slice(_ti + "/api/trpc/".length)).split(",");
+    var method = (init && init.method) || (input && input.method) || "GET";
+    var bodyP;
+    if (method.toUpperCase() === "GET") {
+      var raw = u.searchParams.get("input");
+      bodyP = Promise.resolve(raw ? JSON.parse(raw) : null);
+    } else {
+      var b = init && init.body;
+      bodyP = Promise.resolve(typeof b === "string" ? (b ? JSON.parse(b) : null) : b ? new Response(b).json() : null);
+    }
+    return bodyP.then(function (body) {
+      var batch = u.searchParams.get("batch") === "1";
+      var inputs = batch ? paths.map(function (_, i) { return body ? body[i] : undefined; }) : [body];
+      var res = handle(paths, inputs);
+      return new Response(JSON.stringify(batch ? res : res[0]), { status: 200, headers: { "content-type": "application/json" } });
+    });
+  };
+
+  // Backup manual: no console do navegador, use medufbaBackup.exportar() / medufbaBackup.importar(texto)
+  window.medufbaBackup = {
+    exportar: function () {
+      var blob = new Blob([JSON.stringify(db, null, 2)], { type: "application/json" });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "medufba-progresso-" + new Date().toISOString().slice(0, 10) + ".json";
+      a.click();
+    },
+    importar: function (texto) {
+      db = JSON.parse(texto); save(); location.reload();
+    },
+    apagar: function () {
+      localStorage.removeItem(KEY); location.reload();
+    },
+  };
+
+  // Botão discreto de backup do progresso (canto inferior esquerdo)
+  function mountBackupButton() {
+    var wrap = document.createElement("div");
+    wrap.style.cssText = "position:fixed;left:12px;bottom:12px;z-index:9999;font-family:'Source Sans 3',system-ui,sans-serif;font-size:14px";
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.title = "Backup do progresso";
+    btn.setAttribute("aria-label", "Backup do progresso");
+    btn.textContent = "⇅";
+    btn.style.cssText = "width:36px;height:36px;border-radius:50%;border:1px solid #ddd5c6;background:#fffdf9;color:#12485a;box-shadow:0 1px 4px rgba(0,0,0,.12);cursor:pointer;font-size:16px;opacity:.75";
+    var menu = document.createElement("div");
+    menu.style.cssText = "display:none;position:absolute;left:0;bottom:44px;background:#fffdf9;border:1px solid #ddd5c6;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.15);padding:6px;min-width:220px";
+    function item(label, fn) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.style.cssText = "display:block;width:100%;text-align:left;padding:8px 10px;border:0;background:none;color:#0b2f3b;cursor:pointer;border-radius:6px";
+      b.onmouseenter = function () { b.style.background = "#efeae0"; };
+      b.onmouseleave = function () { b.style.background = "none"; };
+      b.onclick = function () { menu.style.display = "none"; fn(); };
+      menu.appendChild(b);
+    }
+    var note = document.createElement("div");
+    note.textContent = "Seu progresso fica salvo só neste navegador.";
+    note.style.cssText = "padding:6px 10px 8px;color:#5d6468;font-size:12px;border-bottom:1px solid #ece5d7;margin-bottom:4px";
+    menu.appendChild(note);
+    item("Exportar progresso (.json)", function () { window.medufbaBackup.exportar(); });
+    item("Importar progresso…", function () {
+      var inp = document.createElement("input");
+      inp.type = "file"; inp.accept = "application/json,.json";
+      inp.onchange = function () {
+        var f = inp.files && inp.files[0]; if (!f) return;
+        f.text().then(function (t) {
+          try { JSON.parse(t); } catch (e) { alert("Arquivo inválido."); return; }
+          if (confirm("Substituir o progresso atual pelo do arquivo?")) window.medufbaBackup.importar(t);
+        });
+      };
+      inp.click();
+    });
+    item("Apagar todo o progresso", function () {
+      if (confirm("Apagar respostas, favoritos, simulados e flashcards deste navegador? Não dá para desfazer.")) window.medufbaBackup.apagar();
+    });
+    btn.onclick = function () { menu.style.display = menu.style.display === "none" ? "block" : "none"; };
+    document.addEventListener("click", function (e) { if (!wrap.contains(e.target)) menu.style.display = "none"; });
+    wrap.appendChild(menu);
+    wrap.appendChild(btn);
+    document.body.appendChild(wrap);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mountBackupButton);
+  else mountBackupButton();
+})();
+</script>
+</head>
+<body>
+<div id="root"></div>
+<script src="app.js"></script>
+</body>
+</html>

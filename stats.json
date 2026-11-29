@@ -1,0 +1,54 @@
+{
+ "_images": 704,
+ "bioetica": {
+  "apostila_chapters": 8,
+  "exams": 4,
+  "flashcards": 70,
+  "questions": 88,
+  "summaries": 7,
+  "topics": 8
+ },
+ "clinica": {
+  "apostila_chapters": 13,
+  "exams": 12,
+  "flashcards": 80,
+  "questions": 233,
+  "summaries": 13,
+  "topics": 13
+ },
+ "dpi": {
+  "apostila_chapters": 8,
+  "exams": 2,
+  "flashcards": 70,
+  "questions": 91,
+  "radioImages": 177,
+  "summaries": 7,
+  "topics": 8
+ },
+ "farmaco": {
+  "apostila_chapters": 5,
+  "drugs": 81,
+  "exams": 6,
+  "flashcards": 97,
+  "questions": 166,
+  "summaries": 5,
+  "topics": 5
+ },
+ "patologia": {
+  "apostila_chapters": 21,
+  "exams": 4,
+  "flashcards": 87,
+  "lab_slides": 102,
+  "questions": 114,
+  "summaries": 14,
+  "topics": 21
+ },
+ "toce": {
+  "apostila_chapters": 16,
+  "exams": 5,
+  "flashcards": 80,
+  "questions": 134,
+  "summaries": 16,
+  "topics": 16
+ }
+}
